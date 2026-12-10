@@ -20,8 +20,11 @@ import edu.wpi.first.networktables.NetworkTable;
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
+import edu.wpi.first.wpilibj.smartdashboard.Field2d;
+import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj.Notifier;
 import edu.wpi.first.wpilibj.RobotController;
+import edu.wpi.first.wpilibj.shuffleboard.Shuffleboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Subsystem;
 import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
@@ -52,8 +55,24 @@ public class CommandSwerveDrivetrain extends TunerSwerveDrivetrain implements Su
     private final SwerveRequest.SysIdSwerveSteerGains m_steerCharacterization = new SwerveRequest.SysIdSwerveSteerGains();
     private final SwerveRequest.SysIdSwerveRotation m_rotationCharacterization = new SwerveRequest.SysIdSwerveRotation();
 
-    private final NetworkTable encoderTable = NetworkTableInstance.getDefault().getTable("SwerveEncoders");
+    // datos organizados para Elastic
+    private final NetworkTable encoderTable =
+        NetworkTableInstance.getDefault().getTable("Encoders");
+    private final NetworkTable gyroTable =
+        NetworkTableInstance.getDefault().getTable("Gyro");
+    private final NetworkTable poseTable =
+        NetworkTableInstance.getDefault().getTable("RobotPose");
+    private final NetworkTable moduleTable =
+        NetworkTableInstance.getDefault().getTable("SwerveModules");
+    private final NetworkTable diagnosticsTable =
+        NetworkTableInstance.getDefault().getTable("RobotDiagnostics");
 
+    private final Field2d field = new Field2d();
+
+    // A cambiar 
+    private static final String[] MODULE_NAMES = {
+        "FrontLeft", "FrontRight", "BackLeft", "BackRight"
+    };    
 
     /* SysId routine for characterizing translation. This is used to find PID gains for the drive motors. */
     private final SysIdRoutine m_sysIdRoutineTranslation = new SysIdRoutine(
@@ -132,6 +151,7 @@ public class CommandSwerveDrivetrain extends TunerSwerveDrivetrain implements Su
         SwerveModuleConstants<?, ?, ?>... modules
     ) {
         super(drivetrainConstants, modules);
+        SmartDashboard.putData("Field", field);
         if (Utils.isSimulation()) {
             startSimThread();
         }
@@ -156,6 +176,7 @@ public class CommandSwerveDrivetrain extends TunerSwerveDrivetrain implements Su
         SwerveModuleConstants<?, ?, ?>... modules
     ) {
         super(drivetrainConstants, odometryUpdateFrequency, modules);
+        SmartDashboard.putData("Field", field);
         if (Utils.isSimulation()) {
             startSimThread();
         }
@@ -188,6 +209,7 @@ public class CommandSwerveDrivetrain extends TunerSwerveDrivetrain implements Su
         SwerveModuleConstants<?, ?, ?>... modules
     ) {
         super(drivetrainConstants, odometryUpdateFrequency, odometryStandardDeviation, visionStandardDeviation, modules);
+        SmartDashboard.putData("Field", field);
         if (Utils.isSimulation()) {
             startSimThread();
         }
@@ -228,8 +250,20 @@ public class CommandSwerveDrivetrain extends TunerSwerveDrivetrain implements Su
    
     @Override
     public void periodic() {
+        var state = getState();
+        Pose2d pose = state.Pose;
+        var pigeon = getPigeon2();
+        
+        double yaw = pigeon.getYaw().getValue().in(Degrees);
+        double pitch = pigeon.getPitch().getValue().in(Degrees);
+        double roll = pigeon.getRoll().getValue().in(Degrees);
 
-        // Configuración de perspectiva según la alianza
+        // Convertir yaw a un rango de 0 a 360 grados.
+        double heading = ((yaw % 360.0) + 360.0) % 360.0;
+
+        field.setRobotPose(pose);
+
+        // Configuración de perspectiva según la alianza.
         if (!m_hasAppliedOperatorPerspective || DriverStation.isDisabled()) {
             DriverStation.getAlliance().ifPresent(allianceColor -> {
                 setOperatorPerspectiveForward(
@@ -241,40 +275,51 @@ public class CommandSwerveDrivetrain extends TunerSwerveDrivetrain implements Su
             });
         }
 
-        // Obtener los estados de los módulos
-        var modules = getState().ModuleStates;
+        poseTable.getEntry("X_meters").setDouble(pose.getX());
+        poseTable.getEntry("Y_meters").setDouble(pose.getY());
+        poseTable.getEntry("Rotation_degrees").setDouble(pose.getRotation().getDegrees());
 
-        // FRONT LEFT
-        encoderTable.getEntry("FrontLeft/SteerAngle")
-            .setDouble(modules[0].angle.getDegrees());
+        gyroTable.getEntry("Yaw").setDouble(yaw);
+        gyroTable.getEntry("Pitch").setDouble(pitch);
+        gyroTable.getEntry("Roll").setDouble(roll);
+        gyroTable.getEntry("HeadingDegrees").setDouble(heading);
+        Shuffleboard.getTab("Drivetrain").getLayout("Gyro").add(pigeon);
 
-        encoderTable.getEntry("FrontLeft/CANcoderRotations")
-            .setDouble(getModule(0).getEncoder()
-                .getAbsolutePosition().getValue().in(Rotations));
 
-        // FRONT RIGHT
-        encoderTable.getEntry("FrontRight/SteerAngle")
-            .setDouble(modules[1].angle.getDegrees());
+        var moduleStates = state.ModuleStates;
 
-        encoderTable.getEntry("FrontRight/CANcoderRotations")
-            .setDouble(getModule(1).getEncoder()
-                .getAbsolutePosition().getValue().in(Rotations));
+        for (int i = 0; i < MODULE_NAMES.length; i++) {
+            String name = MODULE_NAMES[i];
 
-        // BACK LEFT
-        encoderTable.getEntry("BackLeft/SteerAngle")
-            .setDouble(modules[2].angle.getDegrees());
+            // angulo de dirección usado por el estado del módulo
+            double steerAngle = moduleStates[i].angle.getDegrees();
 
-        encoderTable.getEntry("BackLeft/CANcoderRotations")
-            .setDouble(getModule(2).getEncoder()
-                .getAbsolutePosition().getValue().in(Rotations));
+            // velocidad de la rueda en metros por segundo.
+            double driveVelocity = moduleStates[i].speedMetersPerSecond;
 
-        // BACK RIGHT
-        encoderTable.getEntry("BackRight/SteerAngle")
-            .setDouble(modules[3].angle.getDegrees());
+            // posición absoluta del CAN
+            double canCoderRotations = getModule(i)
+                .getEncoder()
+                .getAbsolutePosition()
+                .getValue()
+                .in(Rotations);
 
-        encoderTable.getEntry("BackRight/CANcoderRotations")
-            .setDouble(getModule(3).getEncoder()
-                .getAbsolutePosition().getValue().in(Rotations));
+            encoderTable.getEntry(name + "/SteerAngleDegrees").setDouble(steerAngle);
+
+            encoderTable.getEntry(name + "/CANcoderRotations").setDouble(canCoderRotations);
+
+            moduleTable.getEntry(name + "/SteerAngleDegrees").setDouble(steerAngle);
+
+            moduleTable.getEntry(name + "/DriveVelocityMetersPerSecond").setDouble(driveVelocity);
+        }
+
+        diagnosticsTable.getEntry("BatteryVoltage").setDouble(RobotController.getBatteryVoltage());
+
+        diagnosticsTable.getEntry("DSAttached").setBoolean(DriverStation.isDSAttached());
+
+        diagnosticsTable.getEntry("FMSAttached").setBoolean(DriverStation.isFMSAttached());
+
+        diagnosticsTable.getEntry("Enabled").setBoolean(DriverStation.isEnabled());
     }
 
 
